@@ -1,4 +1,4 @@
 *.bak
 __pycache__
-exported_notes
+exported_notes*
 .DS_Store

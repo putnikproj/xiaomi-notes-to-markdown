@@ -42,3 +42,7 @@ python3 xiaomi_notes_to_md.py --extract-media
 ```
 
 Media files are saved to `exported_notes/attachments/` and linked in the markdown files.
+
+## Limitations
+
+- **Folder structure is not preserved**: The MIUI Notes `.bak` export format does not include per-note folder assignments. All notes will be exported to a single directory regardless of their folder organization in the app.
