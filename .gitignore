@@ -2,3 +2,4 @@
 __pycache__
 exported_notes*
 .DS_Store
+test_*

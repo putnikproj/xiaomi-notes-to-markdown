@@ -142,23 +142,27 @@ def extract_notes(data: bytes, include_deleted: bool = False) -> list[Note]:
     notes = []
     seen_titles = set()
 
-    # Find all folder markers (end of each note record)
-    # Pattern: z + length_byte + folder_name (common or secret)
+    # Build list of (segment, folder_name) from note boundaries
+    segments = []
+
+    # Method 1: folder markers (z + length_byte + common/secret)
     folder_pattern = re.compile(rb'z.(common|secret)')
     folder_matches = list(folder_pattern.finditer(data))
 
-    # Extract notes from segments between folder markers
-    for i, match in enumerate(folder_matches):
-        folder_name = match.group(1).decode('utf-8')
+    if folder_matches:
+        for i, match in enumerate(folder_matches):
+            folder_name = match.group(1).decode('utf-8')
+            start = folder_matches[i - 1].end() if i > 0 else 0
+            segments.append((data[start:match.end()], folder_name))
+    else:
+        # Fallback: MIME type markers as note boundaries
+        mime_marker = b'vnd.android.cursor.item/text_note'
+        mime_positions = [m.start() for m in re.finditer(re.escape(mime_marker), data)]
+        for i, pos in enumerate(mime_positions):
+            end = mime_positions[i + 1] if i + 1 < len(mime_positions) else len(data)
+            segments.append((data[pos:end], "common"))
 
-        # Get the segment for this note
-        if i > 0:
-            segment_start = folder_matches[i - 1].end()
-        else:
-            segment_start = 0
-
-        segment_end = match.end()
-        segment = data[segment_start:segment_end]
+    for segment, folder_name in segments:
 
         title = None
         xml_content = None
@@ -177,18 +181,49 @@ def extract_notes(data: bytes, include_deleted: bool = False) -> list[Note]:
             if title_len > 0 and title_len <= len(title_bytes):
                 title = title_bytes[:title_len].decode('utf-8', errors='replace')
 
-        # Try format 2: title in field 4 (0x22)
-        # This format has: \x22 + varint_length + content ... z + folder
+        # Try protobuf field 8 (0x42) for note content
+        for fm in re.finditer(rb'\x42', segment):
+            pos = fm.end()
+            if pos >= len(segment):
+                continue
+            first_byte = segment[pos]
+            if first_byte & 0x80:
+                if pos + 1 >= len(segment):
+                    continue
+                second_byte = segment[pos + 1]
+                length = (first_byte & 0x7f) | (second_byte << 7)
+                content_start = pos + 2
+            else:
+                length = first_byte
+                content_start = pos + 1
+
+            if not (2 <= length <= 50000) or content_start + length > len(segment):
+                continue
+
+            try:
+                text = segment[content_start:content_start + length].decode('utf-8')
+                if len(text) > len(xml_content or '') and any(c.isalpha() for c in text):
+                    xml_content = text
+            except UnicodeDecodeError:
+                pass
+
+        # Derive title from field 8 content
+        if xml_content and (not title or len(title.strip()) < 2):
+            clean_text = re.sub(
+                r'</?(text|quote|bullet|order|input|hr|sound|new-format|size|mid-size|h3-size|b|i|u|delete|background|center|right)[^>]*>', '', xml_content)
+            clean_text = re.sub(r'[\x00-\x09\x0b\x0c\x0e-\x1f].*$', '', clean_text).strip()
+            if clean_text:
+                title = next((l.strip() for l in clean_text.split('\n') if l.strip()), '')
+
+        # Fallback: title from field 4 (0x22)
         if not title or len(title.strip()) < 2:
-            # Find all field 4 entries and use the last valid one as title
             field4_matches = list(re.finditer(rb'\x22', segment))
             for fm in reversed(field4_matches):
-                # Parse varint length (can be 1-2 bytes)
                 pos = fm.end()
                 if pos >= len(segment):
                     continue
                 first_byte = segment[pos]
-                if first_byte & 0x80:  # Multi-byte varint
+                if first_byte & 0x80:
                     if pos + 1 >= len(segment):
                         continue
                     second_byte = segment[pos + 1]
@@ -204,11 +239,9 @@ def extract_notes(data: bytes, include_deleted: bool = False) -> list[Note]:
                 content_bytes = segment[content_start:content_start + length]
                 try:
                     text = content_bytes.decode('utf-8')
-                    # Clean up: remove XML tags and binary garbage
-                    text = re.sub(r'</?(text|quote|bullet|order|input|hr|sound|new-format)[^>]*>', '', text)
-                    text = re.sub(r'[\x00-\x1f].*$', '', text)  # Remove from first control char
+                    text = re.sub(r'</?(text|quote|bullet|order|input|hr|sound|new-format|size|mid-size|h3-size|b|i|u|delete|background|center|right)[^>]*>', '', text)
+                    text = re.sub(r'[\x00-\x09\x0b\x0c\x0e-\x1f].*$', '', text)
                     text = text.strip()
-                    # Filter for valid titles (not file hashes, not mime types)
                     if (any(c.isalpha() for c in text) and
                         not text.startswith('vnd.') and
                         not text.startswith('sound fileid=') and
@@ -216,11 +249,18 @@ def extract_notes(data: bytes, include_deleted: bool = False) -> list[Note]:
                         not re.match(r'^[a-f0-9]{38,42}', text) and
                         not text.startswith('/>') and
                         len(text.strip()) >= 2):
-                        title = text.split('\n')[0]  # Use first line as title
-                        xml_content = text
+                        title = next((l.strip() for l in text.split('\n') if l.strip()), '')
+                        if not xml_content:
+                            xml_content = text
                         break
                 except UnicodeDecodeError:
                     pass
+
+        # Fallback title for audio-only notes
+        if not title and xml_content:
+            sound_match = re.search(r'sound fileid="([^"]+)"', xml_content)
+            if sound_match:
+                title = f"Audio {sound_match.group(1)[:8]}"
 
         if not title:
             continue
@@ -231,9 +271,10 @@ def extract_notes(data: bytes, include_deleted: bool = False) -> list[Note]:
 
         seen_titles.add(title)
 
-        # Extract XML content from this segment if not already found
-        if not xml_content:
-            xml_content = extract_xml_content(segment.decode('utf-8', errors='replace'))
+        # Extract XML content from this segment (prefer longer version)
+        segment_xml = extract_xml_content(segment.decode('utf-8', errors='replace'))
+        if segment_xml and len(segment_xml) > len(xml_content or ''):
+            xml_content = segment_xml
 
         notes.append(Note(
             title=title,
@@ -292,6 +333,21 @@ def extract_xml_content(text: str) -> str:
         return ""
 
     xml_section = text[first_tag.start():]
+
+    # Truncate at first null byte (binary data boundary)
+    null_pos = xml_section.find('\x00')
+    if null_pos > 0:
+        xml_section = xml_section[:null_pos]
+        last_close = max(
+            xml_section.rfind('</quote>'),
+            xml_section.rfind('</text>'),
+            xml_section.rfind('<hr />'),
+            xml_section.rfind('/>'),
+        )
+        if last_close > 0:
+            close_pos = xml_section.find('>', last_close)
+            if close_pos > 0:
+                xml_section = xml_section[:close_pos + 1]
 
     # Find where the XML content ends
     # Pattern: closing tag followed by J and high byte (0x80-0xff) = field separator
@@ -455,6 +511,16 @@ def xml_to_markdown(xml_content: str, extracted_files: dict[str, str] | None = N
         process_text_tag,
         content
     )
+
+    # Handle formatting tags outside of <text> blocks
+    content = re.sub(r'<size>([^<]+)</size>', r'# \1', content)
+    content = re.sub(r'<mid-size>([^<]+)</mid-size>', r'## \1', content)
+    content = re.sub(r'<h3-size>([^<]+)</h3-size>', r'### \1', content)
+    content = re.sub(r'<b>([^<]+)</b>', r'**\1**', content)
+    content = re.sub(r'<i>([^<]+)</i>', r'*\1*', content)
+    content = re.sub(r'<u>([^<]+)</u>', r'_\1_', content)
+    content = re.sub(r'<delete>([^<]+)</delete>', r'~~\1~~', content)
+    content = re.sub(r'<background[^>]*>([^<]+)</background>', r'==\1==', content)
 
     # Clean up remaining XML tags
     content = re.sub(r'<[^>]+/?>', '', content)

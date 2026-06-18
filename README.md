@@ -6,14 +6,19 @@ Converts Xiaomi/MIUI Notes backup files to Markdown.
 
 - Python 3 installed - https://www.python.org/downloads/
 
-## Getting the Backup File
+## Getting Started
 
-1. On your Xiaomi phone: **Settings → About phone → Back up and restore → Mobile device**
-2. Under "Other system app data", select only **Notes**
-3. Create the backup
-4. Open **File Manager → Internal shared storage → MIUI → backup → AllBackup**
-5. Find the folder with `date_time` pattern (e.g., `20240115_120000`)
-6. Copy `Notes(com.miui.notes).bak` to the root of this repository
+1. Clone this repository:
+   ```bash
+   git clone https://github.com/nicputilin/xiaomi-notes-to-markdown.git
+   cd xiaomi-notes-to-markdown
+   ```
+2. On your Xiaomi phone: **Settings → About phone → Back up and restore → Mobile device**
+3. Under "Other system app data", select only **Notes**
+4. Create the backup
+5. Open **File Manager → Internal shared storage → MIUI → backup → AllBackup**
+6. Find the folder with `date_time` pattern (e.g., `20240115_120000`)
+7. Copy `Notes(com.miui.notes).bak` into the cloned repository folder
 
 ## Usage
 
@@ -45,4 +50,5 @@ Media files are saved to `exported_notes/attachments/` and linked in the markdow
 
 ## Limitations
 
+- **Not all notes may be extracted**: The MIUI `.bak` format is not publicly documented, so this script is based on reverse-engineering the binary structure. It works well in most cases, but some notes may be missing or have incomplete content depending on your backup version. If you run into problems, please [open an issue](https://github.com/nicputilin/xiaomi-notes-to-markdown/issues) or reach out directly to the developer — it helps improve the script for everyone.
 - **Folder structure is not preserved**: The MIUI Notes `.bak` export format does not include per-note folder assignments. All notes will be exported to a single directory regardless of their folder organization in the app.
