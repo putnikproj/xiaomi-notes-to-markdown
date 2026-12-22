@@ -29,6 +29,30 @@ class Attachment:
     data: bytes
 
 
+def configure_stdio() -> None:
+    """Use UTF-8 for console output so non-local note titles can be printed.
+
+    Windows consoles default to a legacy code page (for example cp1257) that
+    cannot encode many Unicode characters in filenames.
+    """
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+            ctypes.windll.kernel32.SetConsoleCP(65001)
+        except (AttributeError, OSError):
+            pass
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
 def find_notes_section(data: bytes) -> bytes:
     """Find and extract the notes data section from the backup."""
     marker = b'miui_bak/_tmp_bak'
@@ -653,6 +677,7 @@ def main():
         help='Extract images and audio files from backup'
     )
     args = parser.parse_args()
+    configure_stdio()
 
     if args.backup_file:
         bak_path = args.backup_file
